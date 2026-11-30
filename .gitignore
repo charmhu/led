@@ -1,0 +1,15 @@
+# Keil 构建产物
+Objects/
+Listings/
+DebugConfig/
+*.uvguix*
+*.uvoptx.bak
+*.uvprojx.bak
+*.dep
+*.log
+*.hex
+*.axf
+*.map
+
+# 临时/截图
+.screenshots/
