@@ -1,5 +1,6 @@
 #include "modbus.h"
 #include "rs485.h"
+#include "ws2812.h"
 
 /* ------------------------------ 微秒时基（TIM3，1us/tick） ------------------------------ */
 
@@ -70,7 +71,7 @@ void Modbus_Init(uint8_t slave_addr, MB_WriteHook hook)
 /* ------------------------------ 帧缓冲 ------------------------------ */
 
 #define MB_BUF_SIZE   256u
-/* 115200 下 3.5 字符 ≈ 304us，取 500us 作为帧间空闲判据（留余量） */
+/* 460800 下 3.5 字符约 84us，适当放宽以兼容 USB-485 模块的字节间隔 */
 #define MB_FRAME_GAP_US   500u
 
 static uint8_t  s_buf[MB_BUF_SIZE];
@@ -132,14 +133,41 @@ static void mb_read_holding(uint8_t broadcast)
 	mb_send(r, n);
 }
 
-/* ------------------------------ 内部写单个寄存器（带回调） ------------------------------ */
+/* ------------------------------ 寄存器写入与校验 ------------------------------ */
+
+static uint8_t mb_write_error(uint16_t reg, uint16_t val)
+{
+	if (reg >= MB_REG_COUNT || reg == MB_REG_VERSION || reg == MB_REG_ADDR)
+	{
+		return 0x02u;   /* 非法地址或只读寄存器 */
+	}
+
+	switch (reg)
+	{
+		case MB_REG_COLOR:  return (val >= 1u && val <= MB_COLOR_MAX) ? 0u : 0x03u;
+		case MB_REG_BRIGHT: return (val <= 100u) ? 0u : 0x03u;
+		case MB_REG_LEDS:   return (val >= 1u && val <= WS2812_MAX_LEDS) ? 0u : 0x03u;
+		case MB_REG_BREATH: return (val <= 1u) ? 0u : 0x03u;
+		default:            return 0x02u;
+	}
+}
 
 static void mb_do_write(uint16_t reg, uint16_t val)
 {
-	if (reg >= MB_REG_COUNT) { return; }
-	if (reg == MB_REG_VERSION || reg == MB_REG_ADDR) { return; }   /* 只读 */
 	s_regs[reg] = val;
+
+	/* 颜色和亮度写入会关闭呼吸；开启呼吸会强制冰蓝，保持寄存器与灯效一致 */
+	if (reg == MB_REG_COLOR || reg == MB_REG_BRIGHT) { s_regs[MB_REG_BREATH] = 0u; }
+	else if (reg == MB_REG_BREATH && val != 0u)      { s_regs[MB_REG_COLOR] = 5u; }
+
 	if (s_hook) { s_hook(reg, val); }
+}
+
+uint8_t Modbus_SetReg(uint16_t reg, uint16_t val)
+{
+	if (mb_write_error(reg, val) != 0u) { return 0u; }
+	mb_do_write(reg, val);
+	return 1u;
 }
 
 /* ------------------------------ 功能码 0x06 写单个寄存器 ------------------------------ */
@@ -148,15 +176,17 @@ static void mb_write_single(uint8_t broadcast)
 {
 	uint16_t reg, val;
 	uint16_t crc;
+	uint8_t  err;
 
 	if (s_len != 8) { if (!broadcast) mb_exception(0x06, 0x03); return; }
 
 	reg = ((uint16_t)s_buf[2] << 8) | s_buf[3];
 	val = ((uint16_t)s_buf[4] << 8) | s_buf[5];
+	err = mb_write_error(reg, val);
 
-	if (reg >= MB_REG_COUNT || reg == MB_REG_VERSION || reg == MB_REG_ADDR)
+	if (err != 0u)
 	{
-		if (!broadcast) mb_exception(0x06, 0x02);
+		if (!broadcast) mb_exception(0x06, err);
 		return;
 	}
 
@@ -174,8 +204,9 @@ static void mb_write_single(uint8_t broadcast)
 
 static void mb_write_multiple(uint8_t broadcast)
 {
-	uint16_t start, qty, i, cnt;
+	uint16_t start, qty, i;
 	uint8_t  byte_count;
+	uint8_t  err;
 	uint16_t crc;
 
 	if (s_len < 9) { if (!broadcast) mb_exception(0x10, 0x03); return; }
@@ -196,6 +227,18 @@ static void mb_write_multiple(uint8_t broadcast)
 		return;
 	}
 
+	/* 先校验整帧，避免写到一半才发现后续寄存器非法 */
+	for (i = 0; i < qty; i++)
+	{
+		uint16_t v = ((uint16_t)s_buf[7 + i * 2u] << 8) | s_buf[8 + i * 2u];
+		err = mb_write_error((uint16_t)(start + i), v);
+		if (err != 0u)
+		{
+			if (!broadcast) mb_exception(0x10, err);
+			return;
+		}
+	}
+
 	for (i = 0; i < qty; i++)
 	{
 		uint16_t v = ((uint16_t)s_buf[7 + i * 2u] << 8) | s_buf[8 + i * 2u];
@@ -214,7 +257,6 @@ static void mb_write_multiple(uint8_t broadcast)
 		r[7] = (uint8_t)(crc >> 8);
 		mb_send(r, 8);
 	}
-	(void)cnt;
 }
 
 /* ------------------------------ 帧分发 ------------------------------ */

@@ -134,6 +134,8 @@ void PendSV_Handler(void)
   */
 void SysTick_Handler(void)
 {
+	extern void Tick_Inc(void);
+	Tick_Inc();
 }
 
 /******************************************************************************/

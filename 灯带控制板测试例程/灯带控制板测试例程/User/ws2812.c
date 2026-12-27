@@ -48,8 +48,7 @@ void WS2812_Init(void)
 	TIM_OC1PreloadConfig(TIM1, TIM_OCPreload_Enable);
 	TIM_ARRPreloadConfig(TIM1, ENABLE);
 	TIM_CtrlPWMOutputs(TIM1, ENABLE);          /* BDTR.MOE = 1，高级定时器必须 */
-	TIM_DMACmd(TIM1, TIM_DMA_Update, ENABLE);  /* 更新事件触发 DMA */
-	TIM_Cmd(TIM1, ENABLE);
+	TIM_DMACmd(TIM1, TIM_DMA_Update, ENABLE);  /* 更新事件触发 DMA，定时器由每帧发送按需启动 */
 
 	/* TIM1_UP 固定映射到 DMA1_Channel5 */
 	DMA_DeInit(DMA1_Channel5);
@@ -100,21 +99,29 @@ uint8_t WS2812_Send(const uint8_t *grb, uint16_t leds)
 	}
 	total = n;
 
+	/* 每帧从确定相位启动，避免自由运行的更新事件与 DMA 使能竞争。 */
+	TIM_Cmd(TIM1, DISABLE);
 	DMA_Cmd(DMA1_Channel5, DISABLE);
+	TIM1->CNT = 0;
+	TIM1->SR = 0;
+	TIM1->CCR1 = 0;
 	DMA_SetCurrDataCounter(DMA1_Channel5, total);
 	DMA_ClearFlag(DMA1_FLAG_TC5);
 	DMA_Cmd(DMA1_Channel5, ENABLE);
+	TIM_Cmd(TIM1, ENABLE);
 
 	while (DMA_GetFlagStatus(DMA1_FLAG_TC5) == RESET)
 	{
 		if (--timeout == 0)
 		{
+			TIM_Cmd(TIM1, DISABLE);
 			DMA_Cmd(DMA1_Channel5, DISABLE);
 			return 0;
 		}
 	}
 	DMA_ClearFlag(DMA1_FLAG_TC5);
-
+	TIM_Cmd(TIM1, DISABLE);
+	DMA_Cmd(DMA1_Channel5, DISABLE);
 	TIM1->CCR1 = 0;                  /* 帧尾保持低电平，等灯带锁存 */
 	return 1;
 }

@@ -1,7 +1,7 @@
 #include "rs485.h"
 
 /* 接收环形缓冲（485 中断 -> 主循环取） */
-#define RX_BUF_SIZE   64u
+#define RX_BUF_SIZE   256u
 static uint8_t s_rx_buf[RX_BUF_SIZE];
 static volatile uint16_t s_rx_head = 0;   /* 中断写入位置 */
 static volatile uint16_t s_rx_tail = 0;   /* 主循环读取位置 */
@@ -48,7 +48,7 @@ void RS485_Init(uint32_t baud)
 	gpio.GPIO_Mode = GPIO_Mode_IN_FLOATING;
 	GPIO_Init(GPIOA, &gpio);
 
-	/* PB2 = 方向控制，默认接收（低） */
+	/* PB10 = 方向控制，默认接收（低） */
 	gpio.GPIO_Pin   = RS485_DE_PIN;
 	gpio.GPIO_Mode  = GPIO_Mode_Out_PP;
 	gpio.GPIO_Speed = GPIO_Speed_50MHz;
